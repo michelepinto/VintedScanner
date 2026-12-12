@@ -16,7 +16,7 @@ It can run locally on any machine or server using cron, or automatically through
 - **Seller information:** Retrieve seller username, feedback, number of active listings, total listings, followers and location.
 - **Price information:** Display the listing price and the total price including Vinted buyer protection fees.
 - **Configurable pagination:** Control how many pages are scanned for each search.
-- **Diagnostic logging:** Track scanner activity and optionally identify which blacklist keyword excluded an item.
+- **Diagnostic logging:** Track scanner activity and optionally identify which keyword or seller caused a listing to be excluded.
 - **Flexible execution:** Run manually, through cron or using GitHub Actions.
 
 ## How it works
@@ -24,15 +24,16 @@ It can run locally on any machine or server using cron, or automatically through
 Each execution follows these steps:
 
 1. Load previously notified listing IDs from `already_notified_items.txt`.
-2. Load excluded keywords from `excluded_keywords.txt`.
+2. Load excluded keywords from `excluded_keywords.txt` and excluded seller usernames from `excluded_sellers.txt`.
 3. Initialize an HTTP session with Vinted.
 4. Execute each search configured in `Config.py`.
 5. Retrieve listings from the Vinted catalogue endpoint, scanning up to the configured number of pages.
 6. Check each listing against the exclusion keywords.
 7. Skip listings that have already been notified.
 8. Retrieve additional information about the seller.
-9. Send a Telegram notification containing the listing information.
-10. Save the listing ID to prevent duplicate notifications in future executions.
+9. Skip listings whose seller username appears in `excluded_sellers.txt`.
+10. Send a Telegram notification containing the listing information.
+11. Save the listing ID to prevent duplicate notifications in future executions.
 
 The scanner processes up to 96 listings per page and stops when fewer than 96 items are returned.
 
@@ -45,6 +46,7 @@ The scanner processes up to 96 listings per page and stops when fewer than 96 it
 | `Config.py` | Your private configuration (not included in Git) |
 | `requirements.txt` | Python dependencies |
 | `excluded_keywords.txt` | Optional keyword blacklist |
+| `excluded_sellers.txt` | Optional seller username blacklist |
 | `already_notified_items.txt` | Automatically generated notification history |
 | `.github/workflows/` | GitHub Actions workflows |
 
@@ -294,6 +296,51 @@ INFO Excluded item [123456789] - matching keyword: 'chimica'
 
 This is particularly useful when investigating why a listing is being filtered or why an expected notification was not sent.
 
+## Excluding sellers
+
+The scanner can exclude listings from specific Vinted sellers using the optional `excluded_sellers.txt` file.
+
+Create the file in the project root directory:
+
+```text
+# One Vinted username per line
+# Matching is case-insensitive
+# The @ prefix is optional
+
+seller_to_exclude
+another_seller
+@some_username
+```
+
+Add one username per line. Empty lines and lines starting with `#` are ignored.
+
+### How seller filtering works
+
+- The scanner retrieves the seller's public profile information.
+- The seller username (`login`) is normalized before comparison.
+- Matching is case-insensitive.
+- An optional leading `@` is ignored.
+- If the username matches an entry in `excluded_sellers.txt`, the listing is skipped.
+- Excluded listings are not sent to Telegram and are not added to `already_notified_items.txt`, so they are checked again in later runs.
+
+Seller filtering takes place after keyword filtering and after the scanner checks whether the listing has already been processed. It requires the seller profile lookup to succeed and return a username.
+
+### Debugging excluded sellers
+
+Use `--log_excluded` to log the username that caused a listing to be excluded:
+
+```bash
+python3 vinted_scanner.py --log_excluded
+```
+
+Example log:
+
+```text
+INFO Excluded item [123456789] - matching seller: 'seller_to_exclude'
+```
+
+The same option also logs keyword-based exclusions.
+
 ## Telegram notifications
 
 When a new listing is found, the scanner retrieves the seller's public profile and generates a Telegram notification.
@@ -381,7 +428,7 @@ Disable Telegram notifications for a run:
 python3 vinted_scanner.py --notification_disabled
 ```
 
-Display excluded listings and their matching keywords:
+Display excluded listings and the matching keyword or seller:
 
 ```bash
 python3 vinted_scanner.py --log_excluded
@@ -497,7 +544,9 @@ If you use multiple independent workflows, ensure they do not overwrite each oth
 | Telegram error 403 | Start the bot or check its permissions in the group/channel. |
 | No listings returned | Check your search filters and marketplace URLs. |
 | Unexpected listings | Review your configured queries and blacklist. |
-| Expected listing excluded | Run with `--log_excluded` to identify the matching keyword. |
+| Expected listing excluded | Run with `--log_excluded` to identify the matching keyword or seller. |
+| Seller listing unexpectedly skipped | Check the username entries in `excluded_sellers.txt`. |
+| Seller blacklist not applied | Verify that `excluded_sellers.txt` is in the project root and the seller profile lookup returns a username. |
 | Duplicate notifications | Check whether `already_notified_items.txt` is preserved between executions. |
 | Seller details missing | The seller profile lookup may have failed. |
 
