@@ -11,7 +11,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument(
     "--log_excluded",
     action="store_true",
-    help="Log excluded items and the matching keyword"
+    help="Log excluded items and the matching keyword or seller"
 )
 
 parser.add_argument(
@@ -71,6 +71,7 @@ def load_already_notified_items():
         logger.error(e, exc_info=True)
         sys.exit()
 
+
 # Save a new notified item to prevent repeated alerts
 def save_already_notified_item(item_id):
     try:
@@ -79,6 +80,7 @@ def save_already_notified_item(item_id):
     except IOError as e:
         logger.error(e, exc_info=True)
         sys.exit()
+
 
 # Send a Telegram message when a new item is found
 def send_telegram_message(item_title, item_price, item_url, item_image, favourite_count, seller):
@@ -97,8 +99,6 @@ def send_telegram_message(item_title, item_price, item_url, item_image, favourit
     ]
 
     if seller:
-        import pycountry
-    
         country_iso_code = (seller.get("country_iso_code") or "").upper()
 
         if len(country_iso_code) == 2:
@@ -108,14 +108,14 @@ def send_telegram_message(item_title, item_price, item_url, item_image, favourit
             )
         else:
             country_flag = ""
-        
+
         city = (seller.get("city") or "").strip()
-        
+
         location = country_flag
-        
+
         if city:
             location += f" {city}"
-    
+
         seller_info = (
             f"👤 {seller.get('login', 'N/D')} · "
             f"⭐ {seller.get('positive_feedback_count', 0)}/{seller.get('feedback_count', 0)}\n"
@@ -124,7 +124,7 @@ def send_telegram_message(item_title, item_price, item_url, item_image, favourit
             f"👥 {seller.get('followers_count', 0)}\n"
             f"{location}"
         )
-    
+
         caption_lines.append("")
         caption_lines.append(seller_info)
 
@@ -164,12 +164,16 @@ def send_telegram_message(item_title, item_price, item_url, item_image, favourit
     except requests.exceptions.RequestException as e:
         logger.error(f"Error sending Telegram message: {e}")
 
+
+# Normalize text for keyword matching
 def normalize(text):
     return "".join(
         c for c in unicodedata.normalize("NFKD", str(text))
         if not unicodedata.combining(c)
     ).lower()
 
+
+# Load excluded keywords from file
 def load_excluded_keywords():
     keywords = set()
 
@@ -192,6 +196,8 @@ def load_excluded_keywords():
 
     return keywords
 
+
+# Check if an item title or description contains an excluded keyword
 def is_excluded(item_id, item_title, item_description, excluded_keywords, log_excluded):
     if not excluded_keywords:
         return False
@@ -201,12 +207,67 @@ def is_excluded(item_id, item_title, item_description, excluded_keywords, log_ex
     for keyword in excluded_keywords:
         if keyword in text:
             if log_excluded:
-                logger.info(f"Excluded item [{item_id}] - matching keyword: '{keyword}'"                )
+                logger.info(
+                    f"Excluded item [{item_id}] - matching keyword: '{keyword}'"
+                )
 
             return True
 
     return False
 
+
+# Normalize seller usernames for blacklist matching
+def normalize_seller(username):
+    if not username:
+        return ""
+
+    return str(username).strip().lstrip("@").casefold()
+
+
+# Load excluded seller usernames from file
+def load_excluded_sellers():
+    sellers = set()
+
+    try:
+        with open("excluded_sellers.txt", "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                username = line.strip()
+
+                # Ignore empty lines and comments
+                if username and not username.startswith("#"):
+                    sellers.add(normalize_seller(username))
+
+        logger.info("Loaded %s excluded sellers", len(sellers))
+
+    except FileNotFoundError:
+        logger.info("No excluded_sellers.txt found, no sellers will be excluded")
+
+    except IOError as e:
+        logger.error(e, exc_info=True)
+        sys.exit()
+
+    return sellers
+
+
+# Check if the seller username is in the exclusion list
+def is_excluded_seller(item_id, seller, excluded_sellers, log_excluded):
+    if not excluded_sellers or not seller:
+        return False
+
+    username = normalize_seller(seller.get("login"))
+
+    if username and username in excluded_sellers:
+        if log_excluded:
+            logger.info(
+                f"Excluded item [{item_id}] - matching seller: '{seller.get('login')}'"
+            )
+
+        return True
+
+    return False
+
+
+# Retrieve seller details from Vinted
 def get_user_details(user_id, session):
     try:
         url = f"{Config.vinted_url}/api/v2/users/{user_id}"
@@ -227,6 +288,7 @@ def get_user_details(user_id, session):
         logger.error(f"Unable to fetch Vinted user {user_id}: {e}")
         return None
 
+
 def main(log_excluded=False, notification_disabled=False):
 
     logger.info("")
@@ -234,7 +296,7 @@ def main(log_excluded=False, notification_disabled=False):
     logger.info("           VINTED SCANNER")
     logger.info("========================================")
     logger.info("")
-    
+
     vinted_url = Config.vinted_url
 
     # Load the list of already notified items
@@ -244,18 +306,21 @@ def main(log_excluded=False, notification_disabled=False):
     # Load excluded keywords
     excluded_keywords = load_excluded_keywords()
 
+    # Load excluded sellers
+    excluded_sellers = load_excluded_sellers()
+
     # Initialize session
     session = requests.Session()
     session.post(vinted_url, headers=headers, timeout=timeoutconnection)
 
     # Loop through each search query defined in Config.py
     for params in Config.queries:
-        
+
         page = 1
 
         while page <= getattr(Config, "pages", 2):
             params["page"] = page
-        
+
             # Request items from the Vinted API based on the search parameters
             try:
                 url = f"{Config.vinted_api_url}/svc-catalogue/items"
@@ -266,104 +331,135 @@ def main(log_excluded=False, notification_disabled=False):
                     headers=headers,
                     timeout=timeoutconnection,
                 )
-    
+
                 logger.info("URL triggered: %s", response.url)
-                
+
                 response.raise_for_status()
                 data = response.json()
+
             except (requests.exceptions.RequestException, ValueError) as e:
                 logger.error(f"Unable to fetch Vinted page {page}: {e}")
                 break
-    
+
             items = data.get("items") if isinstance(data, dict) else None
+
             if not isinstance(items, list):
                 logger.error(
                     "Vinted response did not contain an items list "
                     f"(status={response.status_code}, keys={list(data) if isinstance(data, dict) else 'N/A'})"
                 )
                 break
-    
-            logger.info("API has returned: %s items", len(items))
-    
-            # Process each item returned in the response
 
+            logger.info("API has returned: %s items", len(items))
+
+            # Process each item returned in the response
             excluded_counters = 0
+            excluded_seller_counters = 0
             already_notified_counter = 0
             notified_counter = 0
-                    
+
             for item in items:
                 item_id = str(item["id"])
                 item_title = item["title"]
 
-                item_box = item.get("item_box") or {}                
+                item_box = item.get("item_box") or {}
                 item_description = item_box.get("accessibility_label") or ""
-                
+
                 item_url = vinted_url + item["url"]
-    
+
                 item_price_data = item.get("price") or {}
                 amount = item_price_data.get("amount")
+
                 item_amount = (
                     f"{float(amount):.2f}".replace(".", ",")
                     if amount is not None
                     else "N/D"
                 )
+
                 item_total_price_data = item.get("total_item_price") or {}
                 total_amount = item_total_price_data.get("amount")
+
                 item_total_amount = (
                     f"{float(total_amount):.2f}".replace(".", ",")
                     if total_amount is not None
                     else "N/D"
                 )
+
                 item_currency = '€'
+
                 item_price = (
                     f"{item_amount} {item_currency} "
                     f"({item_total_amount} {item_currency} w/fee)"
                     if item_amount != "N/D" and item_total_amount != "N/D"
                     else "N/D"
                 )
-    
+
                 favourite_count = item.get("favourite_count") or 0
-    
+
                 item_photo = item.get("photo") or {}
                 item_image = item_photo.get("full_size_url")
-    
+
                 # Skip items whose title or description match any excluded keyword
-                if is_excluded(item_id, item_title, item_description, excluded_keywords, log_excluded):
-                    # logger.info(f"Excluding item [{item_id}]: {item_title}")
+                if is_excluded(
+                    item_id,
+                    item_title,
+                    item_description,
+                    excluded_keywords,
+                    log_excluded
+                ):
                     excluded_counters += 1
                     continue
-    
-                # Check if the item has already been notified to prevent sending it again
-                if item_id not in already_notified_items:
 
-                    if not notification_disabled:
-                        notified_counter += 1
-                        
-                        user = item.get("user") or {}
-                        user_id = user.get("id")
-    
-                        seller = get_user_details(user_id, session)
-                            
-                        # Send Telegram notifications if configured
-                        if Config.telegram_bot_token and Config.telegram_chat_id:
-                            send_telegram_message(item_title, item_price, item_url, item_image, favourite_count, seller)
-    
-                    # Mark item as notified and save it
-                    already_notified_items.add(item_id)
-                    save_already_notified_item(item_id)
-
-                else:
+                # Skip already notified items
+                if item_id in already_notified_items:
                     already_notified_counter += 1
+                    continue
 
-            logger.info(f"Items excluded: {excluded_counters}")
+                # Retrieve seller information to check the blacklist
+                user = item.get("user") or {}
+                user_id = user.get("id")
+
+                seller = get_user_details(user_id, session)
+
+                # Skip items belonging to excluded sellers
+                if is_excluded_seller(
+                    item_id,
+                    seller,
+                    excluded_sellers,
+                    log_excluded
+                ):
+                    excluded_seller_counters += 1
+                    continue
+
+                if not notification_disabled:
+                    notified_counter += 1
+
+                    # Send Telegram notifications if configured
+                    if Config.telegram_bot_token and Config.telegram_chat_id:
+                        send_telegram_message(
+                            item_title,
+                            item_price,
+                            item_url,
+                            item_image,
+                            favourite_count,
+                            seller
+                        )
+
+                # Mark item as notified and save it
+                already_notified_items.add(item_id)
+                save_already_notified_item(item_id)
+
+            logger.info(f"Items excluded by keyword: {excluded_counters}")
+            logger.info(f"Items excluded by seller: {excluded_seller_counters}")
             logger.info(f"Items already notified: {already_notified_counter}")
             logger.info(f"Items notified: {notified_counter}")
 
             # If fewer than 96 items were returned, this is the last page
             if len(items) < 96:
                 break
-    
+
             page += 1
+
 
 if __name__ == "__main__":
     main(args.log_excluded, args.notification_disabled)
