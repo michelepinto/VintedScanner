@@ -1,0 +1,5 @@
+# Vinted sellers to exclude from scanner notifications
+# One username per line; matching ignores case and an optional leading @.
+# Example:
+# unwanted_seller
+# another_user
