@@ -297,7 +297,25 @@ def main(log_excluded=False, notification_disabled=False):
 
     # Initialize session
     session = requests.Session()
-    session.post(vinted_url, headers=headers, timeout=timeoutconnection)
+
+    try:
+        home_response = session.get(
+            vinted_url,
+            headers=headers,
+            timeout=timeoutconnection
+        )
+    
+        logger.info("Homepage status: %s", home_response.status_code)
+        logger.info("Homepage final URL: %s", home_response.url)
+        logger.info("Homepage cookies: %s", list(session.cookies.keys()))
+        logger.info("Homepage response server: %s",
+                    home_response.headers.get("Server"))
+    
+        logger.info("Homepage response ending: %s",
+                    home_response.text[-1000:])
+    
+    except requests.exceptions.RequestException as e:
+        logger.error("Homepage request failed: %s", e)
 
     # Loop through each search query defined in Config.py
     for params in Config.queries:
