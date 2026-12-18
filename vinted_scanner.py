@@ -6,16 +6,6 @@ import logging
 import requests
 import unicodedata
 
-# curl_cffi mimics a real Chrome TLS/HTTP2 fingerprint, which Cloudflare
-# checks. Plain `requests` is identified as a bot and gets a 403.
-from curl_cffi import requests as cffi_requests
-
-VINTED_ERRORS = (
-    requests.exceptions.RequestException,
-    cffi_requests.RequestsError,
-    ValueError,
-)
-
 parser = argparse.ArgumentParser()
 
 parser.add_argument(
@@ -47,11 +37,9 @@ timeoutconnection = 30
 # List to keep track of already notified items
 already_notified_items = set()
 
-# No custom User-Agent: curl_cffi sends one that matches its Chrome fingerprint.
-# A UA that doesn't match the TLS fingerprint is itself a bot signal.
 headers = {
-    "Accept": "application/json, text/plain, */*",
-    "Accept-Language": "it-IT,it;q=0.9,en-US;q=0.8,en;q=0.7",
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36",
+    "Accept": "application/json, text/plain, */*"
 }
 
 # Load already notified item IDs to avoid duplicates
@@ -282,7 +270,7 @@ def get_user_details(user_id, session):
 
         return data.get("user")
 
-    except VINTED_ERRORS as e:
+    except (requests.exceptions.RequestException, ValueError) as e:
         logger.error(f"Unable to fetch Vinted user {user_id}: {e}")
         return None
 
@@ -308,8 +296,7 @@ def main(log_excluded=False, notification_disabled=False):
     excluded_sellers = load_excluded_sellers()
 
     # Initialize session
-    session = cffi_requests.Session(impersonate="chrome")
-    headers["Referer"] = vinted_url.rstrip("/") + "/"
+    session = requests.Session()
 
     try:
         home_response = session.get(
@@ -324,7 +311,10 @@ def main(log_excluded=False, notification_disabled=False):
         logger.info("Homepage response server: %s",
                     home_response.headers.get("Server"))
     
-    except VINTED_ERRORS as e:
+        logger.info("Homepage response ending: %s",
+                    home_response.text[-1000:])
+    
+    except requests.exceptions.RequestException as e:
         logger.error("Homepage request failed: %s", e)
 
     # Loop through each search query defined in Config.py
@@ -351,9 +341,7 @@ def main(log_excluded=False, notification_disabled=False):
                 logger.info("Response server: %s", response.headers.get("Server"))
                 
                 if response.status_code == 403:
-                    # The start of the block page is only CSS; the message is at the end
-                    logger.error("cf-ray: %s", response.headers.get("cf-ray"))
-                    logger.error("Vinted response body (end): %s", response.text[-1500:])
+                    logger.error("Vinted response body: %s", response.text[:1000])
                     logger.error(
                         "Session cookie names: %s",
                         list(session.cookies.keys())
@@ -365,7 +353,7 @@ def main(log_excluded=False, notification_disabled=False):
                 response.raise_for_status()
                 data = response.json()
 
-            except VINTED_ERRORS as e:
+            except (requests.exceptions.RequestException, ValueError) as e:
                 logger.error(f"Unable to fetch Vinted page {page}: {e}")
                 break
 
