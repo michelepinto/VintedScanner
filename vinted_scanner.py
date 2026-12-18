@@ -318,6 +318,18 @@ def main(log_excluded=False, notification_disabled=False):
                     timeout=timeoutconnection,
                 )
 
+                logger.info("HTTP status: %s", response.status_code)
+                logger.info("Response content-type: %s", response.headers.get("Content-Type"))
+                logger.info("Response server: %s", response.headers.get("Server"))
+                
+                if response.status_code == 403:
+                    logger.error("Vinted response body: %s", response.text[:1000])
+                    logger.error(
+                        "Session cookie names: %s",
+                        list(session.cookies.keys())
+                    )
+                    break
+
                 logger.info("URL triggered: %s", response.url)
 
                 response.raise_for_status()
